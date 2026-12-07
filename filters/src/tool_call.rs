@@ -6,10 +6,12 @@ use praxis_filter::{FilterAction, FilterError, HttpFilterContext};
 use tracing::{trace, warn};
 use wanaku_infra::mcp_client::ToolInvocation;
 use wanaku_infra::registry::{ForwardAdmission, ForwardInvocation, RuntimeRegistry};
+use wanaku_infra::trace::{RequestTrace, Span};
 use wanaku_types::config::ENV;
 use wanaku_types::credentials::CredentialPurpose;
 use wanaku_types::credentials::binding::UseScope;
 use wanaku_types::registry::ToolEntry;
+use wanaku_types::trace::{SpanCategory, SpanStatus};
 use wanaku_types::wasm::HostErrorKind;
 
 use crate::routing_audit::RoutingAudit;
@@ -225,14 +227,7 @@ impl ToolCallFilter {
         }
 
         if tool.is_mcp_forward() {
-            return self
-                .forward_tool(
-                    ctx,
-                    &mut parsed,
-                    (&tool, admission.as_ref()),
-                    &conversation_id,
-                )
-                .await;
+            return Self::forward_tool(ctx, &mut parsed, (&tool, admission.as_ref())).await;
         }
 
         warn!(tool = %tool_name, tool_type = %tool.type_, "unsupported tool type — only MCP-forwarded tools are supported");
@@ -248,11 +243,9 @@ impl ToolCallFilter {
     }
 
     async fn forward_tool(
-        &self,
         ctx: &mut HttpFilterContext<'_>,
         parsed: &mut ParsedBody,
         (tool, invocation): (&ToolEntry, Option<&ForwardInvocation>),
-        conversation_id: &str,
     ) -> Result<FilterAction, FilterError> {
         let tool_name = tool.name.as_str();
         let namespace = tool
@@ -305,7 +298,7 @@ impl ToolCallFilter {
             }
         }
 
-        if let Err(message) = crate::wasm::validate_arguments(tool, &parsed.arguments) {
+        if let Err(message) = crate::wasm::validate_traced(ctx, tool, &parsed.arguments) {
             let action = crate::response::json_rpc_error(
                 &parsed.id,
                 crate::response::JSONRPC_INVALID_PARAMS,
@@ -349,10 +342,16 @@ impl ToolCallFilter {
             }
         };
 
-        tracing::debug!("Invoking tool {tool_name} with a tracking id of {conversation_id}");
-        let response = self
-            .handle_forwarded_call((&address, admission), tool_name, parsed, (exchange, audit))
-            .await?;
+        let span = RequestTrace::child(ctx, SpanCategory::ForwardedTool)
+            .map(|span| span.with_component(tool_name));
+        let response = Self::handle_forwarded_call(
+            (&address, admission),
+            tool_name,
+            parsed,
+            (exchange, audit),
+            span,
+        )
+        .await?;
         Ok(crate::integrity::inspect_response(
             ctx,
             wanaku_types::integrity::ContentKind::ToolResult,
@@ -366,13 +365,14 @@ impl ToolCallFilter {
         reason = "MCP forwarding handler with error paths"
     )]
     async fn handle_forwarded_call(
-        &self,
         (address, admission): (&str, &ForwardAdmission),
         tool_name: &str,
         parsed: &ParsedBody,
         (exchange, audit): (crate::credentials::ForwardExchange, Option<RoutingAudit>),
+        span: Option<Span>,
     ) -> Result<FilterAction, FilterError> {
         let crate::credentials::ForwardExchange {
+            trace_meta,
             invoker,
             headers: forward_headers,
             redactor,
@@ -398,15 +398,29 @@ impl ToolCallFilter {
         // error path redacts it by exact match, even when it has no known shape.
         let forwarded_values = forwarded_header_values(&forward_headers);
 
+        let trace_meta = match &span {
+            Some(span) => span.propagation(trace_meta),
+            None => trace_meta,
+        };
         let result = invoker
             .call_tool(ToolInvocation {
                 address,
                 tool_name,
                 arguments,
                 headers: forward_headers,
+                trace_meta,
                 admission,
             })
             .await;
+        if let Some(span) = span {
+            span.finish(match &result {
+                Ok(result) if !result.is_error => SpanStatus::Ok,
+                Err(wanaku_infra::mcp_client::McpClientError::Timeout { .. }) => {
+                    SpanStatus::Timeout
+                }
+                _ => SpanStatus::Error,
+            });
+        }
         RoutingAudit::finish(
             audit,
             result

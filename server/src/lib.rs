@@ -3,6 +3,7 @@
 pub mod app;
 pub mod config_keys;
 mod connector_config;
+mod conversation_trace;
 pub mod http_response;
 pub mod management;
 pub mod openapi;
@@ -266,6 +267,10 @@ pub fn build_full_registry() -> praxis_filter::FilterRegistry {
     reason = "filter registration is sequential and repetitive"
 )]
 fn register_wanaku_filters(registry: &mut praxis_filter::FilterRegistry) {
+    praxis_filter::register_filters!(
+        @register registry,
+        http "wanaku_conversation_trace" => wanaku_filters::trace::ConversationTraceFilter::from_config
+    );
     praxis_filter::register_filters!(
         @register registry,
         http "mcp" => praxis_ai_filters::McpFilter::from_config

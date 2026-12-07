@@ -1,3 +1,6 @@
+use wanaku_infra::trace::RequestTrace;
+use wanaku_types::trace::{SpanCategory, SpanStatus};
+
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
@@ -65,6 +68,8 @@ impl ActionPolicyFilter {
                 tracing::warn!(namespace, "governance is disabled for namespace");
                 continue;
             }
+            let span = RequestTrace::child(ctx, SpanCategory::ActionPolicy);
+            let invalid = matches!(snapshot, PolicySnapshot::Invalid);
             let action = evaluate_snapshot_in_scope(
                 ctx,
                 body.as_ref(),
@@ -72,6 +77,13 @@ impl ActionPolicyFilter {
                 (&posture, namespace),
                 &id,
             );
+            if let Some(span) = span {
+                span.finish(match (&action, invalid) {
+                    (_, true) => SpanStatus::Error,
+                    (FilterAction::Continue, false) => SpanStatus::Ok,
+                    _ => SpanStatus::Rejected,
+                });
+            }
             if !matches!(action, FilterAction::Continue) {
                 outcome = action;
             }

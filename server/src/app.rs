@@ -254,6 +254,7 @@ fn build_features(
     };
 
     Ok(vec![
+        Box::new(crate::conversation_trace::ConversationTraceFeature::from_env()),
         Box::new(audit),
         Box::new(wanaku_feature_metrics::MetricsFeature::new(
             metrics_store.clone(),

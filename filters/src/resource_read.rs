@@ -330,6 +330,7 @@ impl ResourceReadFilter {
         exchange: crate::credentials::ForwardExchange,
     ) -> Result<FilterAction, FilterError> {
         let crate::credentials::ForwardExchange {
+            trace_meta,
             invoker,
             headers: forward_headers,
             redactor,
@@ -337,8 +338,16 @@ impl ResourceReadFilter {
         trace!(uri = %resource_uri, forward = %forward_address, "forwarding resources/read to remote MCP server");
 
         let result = invoker
-            .read_resource(forward_address, resource_uri, forward_headers)
+            .read_resource(
+                forward_address,
+                resource_uri,
+                wanaku_infra::mcp_client::ForwardRequest {
+                    headers: forward_headers,
+                    trace_meta,
+                },
+            )
             .await;
+
         RoutingAudit::finish(
             audit,
             result

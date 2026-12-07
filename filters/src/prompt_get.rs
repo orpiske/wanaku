@@ -229,6 +229,7 @@ impl PromptGetFilter {
         exchange: crate::credentials::ForwardExchange,
     ) -> Result<FilterAction, FilterError> {
         let crate::credentials::ForwardExchange {
+            trace_meta,
             invoker,
             headers: forward_headers,
             redactor,
@@ -242,8 +243,17 @@ impl PromptGetFilter {
         };
 
         let result = invoker
-            .get_prompt(forward_address, prompt_name, arguments, forward_headers)
+            .get_prompt(
+                forward_address,
+                prompt_name,
+                arguments,
+                wanaku_infra::mcp_client::ForwardRequest {
+                    headers: forward_headers,
+                    trace_meta,
+                },
+            )
             .await;
+
         RoutingAudit::finish(
             audit,
             result
